@@ -38,16 +38,28 @@ constexpr uint16_t COL_WARN = TFT_ORANGE;
 
 struct Font {
     const GFXfont* gfx;  // nullptr -> built-in font 2
+    int lineH;           // line spacing; tighter than the font's own for the big sizes
 };
-const Font BODY_FONTS[] = {{&FreeSans12pt7b}, {&FreeSans9pt7b}, {nullptr}};
+// Largest first. Short pages get big bold text; longer ones step down. With the
+// ~120 px message area: 24pt = 2 lines, 18pt = 3, 12pt = 4, 9pt = 5, font 2 = 6.
+const Font BODY_FONTS[] = {
+    {&FreeSansBold24pt7b, 46},
+    {&FreeSansBold18pt7b, 35},
+    {&FreeSans12pt7b, 29},
+    {&FreeSans9pt7b, 22},
+    {nullptr, 18},
+};
+constexpr int CENTER_MAX_LINES = 2;  // pages of up to this many lines are centred
 
 void useFont(const Font& f) {
     if (f.gfx) spr.setFreeFont(f.gfx);
     else spr.setTextFont(2);
 }
 
-// Greedy word wrap using the sprite's current font.
-std::vector<String> wrap(const String& text, int maxWidth) {
+// Greedy word wrap using the sprite's current font. Sets *hardBreak if a word was wider
+// than a line and had to be split.
+std::vector<String> wrap(const String& text, int maxWidth, bool* hardBreak = nullptr) {
+    if (hardBreak) *hardBreak = false;
     std::vector<String> lines;
     int start = 0;
     while (start <= (int)text.length()) {
@@ -71,6 +83,7 @@ std::vector<String> wrap(const String& text, int maxWidth) {
             if (!line.isEmpty()) lines.push_back(line);
             // Hard-break words that are wider than a whole line.
             while (spr.textWidth(word) > maxWidth) {
+                if (hardBreak) *hardBreak = true;
                 int n = word.length() - 1;
                 while (n > 1 && spr.textWidth(word.substring(0, n)) > maxWidth) n--;
                 lines.push_back(word.substring(0, n));
@@ -85,24 +98,37 @@ std::vector<String> wrap(const String& text, int maxWidth) {
     return lines;
 }
 
-// Draws text into the box, picking the largest font that fits; truncates if even
-// the smallest one doesn't.
+// Draws text into the box using the largest font it fits in without splitting words
+// (truncating if even the smallest font doesn't fit). Short texts (1-2 lines) are
+// centred in the box; longer ones are left-aligned from the top.
 void drawWrapped(const String& text, int x, int y, int w, int h) {
     std::vector<String> lines;
     int lineH = 0;
-    for (const Font& f : BODY_FONTS) {
+    const size_t nFonts = sizeof BODY_FONTS / sizeof BODY_FONTS[0];
+    for (size_t i = 0; i < nFonts; i++) {
+        const Font& f = BODY_FONTS[i];
         useFont(f);
-        lineH = spr.fontHeight() + (f.gfx ? 0 : 2);
-        lines = wrap(text, w);
-        if ((int)lines.size() * lineH <= h) break;
+        lineH = f.lineH;
+        bool hardBreak = false;
+        lines = wrap(text, w, &hardBreak);
+        bool last = i == nFonts - 1;
+        if (last || ((int)lines.size() * lineH <= h && !hardBreak)) break;
     }
     int maxLines = h / lineH;
     if ((int)lines.size() > maxLines) {
         lines.resize(maxLines);
         lines.back() += "...";
     }
-    spr.setTextDatum(TL_DATUM);
-    for (size_t i = 0; i < lines.size(); i++) spr.drawString(lines[i], x, y + i * lineH);
+
+    if ((int)lines.size() <= CENTER_MAX_LINES) {
+        int top = y + (h - (int)lines.size() * lineH) / 2;
+        spr.setTextDatum(TC_DATUM);
+        for (size_t i = 0; i < lines.size(); i++)
+            spr.drawString(lines[i], x + w / 2, top + i * lineH);
+    } else {
+        spr.setTextDatum(TL_DATUM);
+        for (size_t i = 0; i < lines.size(); i++) spr.drawString(lines[i], x, y + i * lineH);
+    }
 }
 
 // ------------------------------------------------------------ status bar

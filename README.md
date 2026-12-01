@@ -24,8 +24,11 @@ acknowledgement back to the server. It runs on the T-Display S3 with or without 
   all of the drawing stays visible. A flashing red frame signals that it's new. Acknowledging it
   removes the labels and leaves the drawing completely unobstructed. Tap, or hold **KEY**, to see
   the full details (status bar, sender, time, position, caption) for 5 s.
-- Chooses the largest font that fits the message and wraps on word boundaries. UTF-8 is converted
-  to ASCII (é becomes e, € becomes EUR, and so on), because the display fonts only have ASCII.
+- **Text size adapts to the page length:** the largest size that fits without splitting words is
+  used: bold 24 pt (2 lines, about 20–25 characters), bold 18 pt (3 lines), 12 pt (4), 9 pt (5),
+  then a small font (6 lines). Short pages of one or two lines are centred; longer ones are
+  left-aligned. The steps are in `BODY_FONTS` in `src/ui.cpp`. UTF-8 is converted to ASCII
+  (é becomes e, € becomes EUR, and so on), because the display fonts only have ASCII.
 - Status bar with the clock (NTP, local time zone), connection state, WiFi signal and battery.
 - The backlight turns off after 30 s of inactivity and comes back on for a new page or a button
   press.
