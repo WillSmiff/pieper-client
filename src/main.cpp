@@ -1,20 +1,31 @@
-// Pager client for the LilyGo T-Display S3.
+// Pager client for the LilyGo T-Display S3 (with or without touch).
 //
 // Connects to the pager server over a WebSocket, shows incoming pages, alerts
-// (screen flash + optional buzzer/vibration on PIN_ALERT) and acknowledges them.
+// (screen flash, chime on a passive buzzer, vibration motor) and acknowledges them.
 //
-// Buttons:
-//   any button while alerting -> mark new pages as read
-//   any button while screen is off -> wake the screen
-//   KEY (GPIO14)              -> older page
-//   BOOT (GPIO0)              -> newer page
-//   hold BOOT                 -> info screen (device, server, WiFi, battery)
+// Buttons                          Touch
+//   any, while a page is new  -> mark read and stop the alert   tap
+//   any, while screen is off  -> wake the screen                tap
+//   KEY (GPIO14)              -> older page                     swipe left
+//   BOOT (GPIO0)              -> newer page                     swipe right
+//   hold BOOT                 -> info screen on/off             hold the screen
+//   hold KEY on a drawing     -> show sender/time/caption       tap the drawing
+// On the info screen:
+//   KEY                       -> sound on/off                   tap "Sound"
+//   BOOT                      -> vibration on/off               tap "Vibrate"
+//   hold KEY                  -> setup mode                     tap "Setup"
+//   hold KEY while powering up -> setup mode
+// Setup mode also starts automatically while the pager is not configured.
 
 #include <Arduino.h>
 
+#include "alert.h"
 #include "config.h"
 #include "conn.h"
+#include "settings.h"
+#include "setupmode.h"
 #include "store.h"
+#include "touch.h"
 #include "ui.h"
 
 namespace {
@@ -55,17 +66,17 @@ bool dirty = true;
 uint32_t lastActivity = 0;
 uint32_t alertUntil = 0;
 uint32_t lastRender = 0;
+uint32_t detailsUntil = 0;
 
-void setAlertOutput(bool on) {
-#if PIN_ALERT >= 0
-    digitalWrite(PIN_ALERT, on ? HIGH : LOW);
-#else
-    (void)on;
-#endif
+// Drawings are shown full screen; the details overlay hides after a few seconds.
+void showDetails() {
+    view.details = true;
+    detailsUntil = millis() + DRAWING_DETAILS_MS;
 }
 
 void wake() {
     lastActivity = millis();
+    showDetails();
     if (!screenOn) {
         screenOn = true;
         ui::setBacklight(BRIGHTNESS);
@@ -76,44 +87,98 @@ void wake() {
 void stopAlert() {
     alertUntil = 0;
     view.alerting = false;
-    setAlertOutput(false);
+    alert::stop();
 }
 
-bool onPage(const Page& page) {
-    if (!store::add(page)) return false;
-    Serial.printf("page #%u from %s: %s\n", page.id, page.from.c_str(), page.text.c_str());
+bool onPage(const Page& page, const uint8_t* image) {
+    if (!store::add(page, image)) return false;
+    Serial.printf("%s #%u from %s: %s\n", image ? "drawing" : "page", page.id,
+                  page.from.c_str(), page.text.c_str());
     view.pageIndex = 0;
     view.infoScreen = false;
     view.alerting = true;
     alertUntil = millis() + ALERT_DURATION_MS;
+    alert::newPage();  // a burst of pages (e.g. after a sync) chimes only once
     wake();
     return true;
 }
 
-void handleButton(bool isBoot, Button::Event ev) {
-    if (ev == Button::None) return;
+// ---- actions shared by buttons and touch ----
+
+void toggleSound() {
+    Settings s = settings::get();
+    s.soundOn = !s.soundOn;
+    settings::save(s);
+    if (s.soundOn) alert::previewSound();
+}
+
+void toggleVibration() {
+    Settings s = settings::get();
+    s.vibrationOn = !s.vibrationOn;
+    settings::save(s);
+    if (s.vibrationOn) alert::previewVibration();
+}
+
+void olderPage() {
+    if (view.pageIndex + 1 < store::count()) view.pageIndex++;
+}
+
+void newerPage() {
+    if (view.pageIndex > 0) view.pageIndex--;
+}
+
+// Common first steps for any input. Returns true if the input was used up
+// (woke the screen, or acknowledged new pages).
+bool preamble() {
     bool wasOff = !screenOn;
     wake();
-    if (wasOff) return;
-
+    if (wasOff) return true;
     if (view.alerting || store::unreadCount()) {
         stopAlert();
         store::markAllRead();
         view.pageIndex = 0;
-        return;
+        return true;
     }
-    if (isBoot && ev == Button::Long) {
-        view.infoScreen = !view.infoScreen;
-        return;
-    }
+    return false;
+}
+
+void handleButton(bool isBoot, Button::Event ev) {
+    if (ev == Button::None || preamble()) return;
+
     if (view.infoScreen) {
-        view.infoScreen = false;
+        if (isBoot && ev == Button::Long) view.infoScreen = false;
+        else if (!isBoot && ev == Button::Long) setupmode::run();  // never returns
+        else if (isBoot) toggleVibration();
+        else toggleSound();
         return;
     }
-    if (isBoot) {
-        if (view.pageIndex > 0) view.pageIndex--;
-    } else {
-        if (view.pageIndex + 1 < store::count()) view.pageIndex++;
+    if (isBoot && ev == Button::Long) view.infoScreen = true;
+    else if (!isBoot && ev == Button::Long) return;  // wake() already re-showed drawing details
+    else if (isBoot) newerPage();
+    else olderPage();
+}
+
+void handleTouch(const touch::Event& ev) {
+    using G = touch::Gesture;
+    if (ev.type == G::None || preamble()) return;
+
+    if (view.infoScreen) {
+        if (ev.type == G::Tap) {
+            switch (ui::infoHitTest(ev.x, ev.y)) {
+                case ui::InfoButton::Sound: if (alert::hasBuzzer()) toggleSound(); return;
+                case ui::InfoButton::Vibration: if (alert::hasMotor()) toggleVibration(); return;
+                case ui::InfoButton::Setup: setupmode::run();  // never returns
+                default: break;
+            }
+        }
+        view.infoScreen = false;  // tap elsewhere, swipe or hold closes the info screen
+        return;
+    }
+    switch (ev.type) {
+        case G::LongPress: view.infoScreen = true; break;
+        case G::SwipeLeft: olderPage(); break;
+        case G::SwipeRight: newerPage(); break;
+        default: break;  // tap: wake() already re-showed drawing details
     }
 }
 
@@ -124,10 +189,6 @@ void setup() {
     digitalWrite(PIN_POWER_ON, HIGH);  // keep LCD powered when running on battery
     pinMode(PIN_BUTTON_BOOT, INPUT_PULLUP);
     pinMode(PIN_BUTTON_KEY, INPUT_PULLUP);
-#if PIN_ALERT >= 0
-    pinMode(PIN_ALERT, OUTPUT);
-    digitalWrite(PIN_ALERT, LOW);
-#endif
 
     Serial.begin(115200);
     setCpuFrequencyMhz(CPU_FREQ_MHZ);
@@ -137,21 +198,29 @@ void setup() {
     tzset();
 
     store::begin();
+    settings::begin();
     ui::begin();
+    alert::begin();
+    bool hasTouch = touch::begin();
+
+    if (!settings::get().complete() || digitalRead(PIN_BUTTON_KEY) == LOW) {
+        setupmode::run();  // never returns; restarts after saving
+    }
     view.alerting = false;
     if (store::unreadCount()) view.pageIndex = 0;
     ui::render(view);
 
     conn::begin(onPage);
     lastActivity = millis();
-    Serial.printf("pager firmware %s, %u stored pages, last id %u\n", FIRMWARE_VERSION,
-                  (unsigned)store::count(), store::lastId());
+    Serial.printf("pager firmware %s, %u stored pages, last id %u, touch %s\n", FIRMWARE_VERSION,
+                  (unsigned)store::count(), store::lastId(), hasTouch ? "yes" : "no");
 }
 
 void loop() {
     static conn::State lastState = conn::State::NoWifi;
 
     conn::loop();
+    alert::loop();
     if (conn::state() != lastState) {
         lastState = conn::state();
         dirty = true;
@@ -159,10 +228,11 @@ void loop() {
 
     handleButton(true, btnBoot.poll());
     handleButton(false, btnKey.poll());
+    handleTouch(touch::poll());
 
     uint32_t now = millis();
 
-    // Alert: flash the status bar at 2 Hz and pulse the optional buzzer/motor.
+    // Alert: flash the status bar (or the frame of a drawing) at 2 Hz.
     if (view.alerting) {
         if ((int32_t)(now - alertUntil) >= 0) {
             stopAlert();
@@ -173,7 +243,6 @@ void loop() {
                 view.flashPhase = phase;
                 dirty = true;
             }
-            setAlertOutput((now / 250) % 4 == 0);  // 250 ms on, 750 ms off
         }
     }
 
@@ -184,8 +253,16 @@ void loop() {
         ui::setBacklight(0);
     }
 
-    // Redraw on changes, and once a second for the clock / battery / RSSI.
-    if (screenOn && (dirty || now - lastRender > 1000)) {
+    // Hide the details overlay on drawings after a while (kept while alerting).
+    if (view.details && !view.alerting && (int32_t)(now - detailsUntil) >= 0) {
+        view.details = false;
+        if (ui::isDrawing(view.pageIndex) && !view.infoScreen) dirty = true;
+    }
+
+    // Redraw on changes, and once a second for the clock / battery / RSSI (not needed for a
+    // drawing without overlay, which has no live elements).
+    bool bareDrawing = ui::isDrawing(view.pageIndex) && !view.details && !view.infoScreen;
+    if (screenOn && (dirty || (now - lastRender > 1000 && !bareDrawing))) {
         ui::render(view);
         lastRender = now;
         dirty = false;

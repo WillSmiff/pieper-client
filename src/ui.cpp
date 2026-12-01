@@ -2,11 +2,15 @@
 
 #include <TFT_eSPI.h>
 #include <WiFi.h>
+#include <qrcode.h>
 
 #include <vector>
 
 #include "config.h"
+#include "alert.h"
 #include "conn.h"
+#include "settings.h"
+#include "touch.h"
 #include "store.h"
 #include "text.h"
 
@@ -152,7 +156,10 @@ void drawStatusBar(const ui::View& v) {
     const char* label;
     uint16_t col = COL_FG;
     switch (conn::state()) {
-        case conn::State::NoWifi: label = "no WiFi"; col = COL_WARN; break;
+        case conn::State::NoWifi:
+            label = *conn::lastError() ? conn::lastError() : "no WiFi";
+            col = conn::wifiPasswordRejected() ? COL_ALERT : COL_WARN;
+            break;
         case conn::State::Connecting: label = "connecting..."; col = COL_WARN; break;
         default: label = conn::deviceName().isEmpty() ? "online" : conn::deviceName().c_str();
     }
@@ -176,32 +183,106 @@ void drawEmpty() {
     spr.setTextColor(COL_DIM);
     spr.setTextDatum(MC_DATUM);
     spr.setFreeFont(&FreeSans12pt7b);
-    spr.drawString("No pages yet", W / 2, 80);
+    spr.drawString("No pages yet", W / 2, 70);
     spr.setTextFont(2);
-    spr.drawString("KEY: older   BOOT: newer   hold BOOT: info", W / 2, H - 14);
+    if (conn::wifiPasswordRejected()) {
+        // On iotroam this also happens when the device registration has expired.
+        spr.setTextColor(COL_WARN);
+        spr.drawString("WiFi password rejected - registration expired?", W / 2, 104);
+        spr.drawString("Fix it in setup mode: hold BOOT, then hold KEY", W / 2, 122);
+    }
+    spr.setTextColor(COL_DIM);
+    spr.drawString(touch::available() ? "Swipe: browse pages   Hold screen: info"
+                                      : "KEY: older   BOOT: newer   hold BOOT: info",
+                   W / 2, H - 14);
 }
 
-void drawPage(const ui::View& v) {
-    const Page& p = store::get(v.pageIndex);
-    int y = STATUS_H + 4;
-
-    // Header: sender + time on the left, position on the right
+// Sender + time on the left, position ("2/10") on the right.
+void drawHeader(const Page& p, const ui::View& v, int y) {
     spr.setTextFont(2);
     spr.setTextDatum(TL_DATUM);
     spr.setTextColor(p.unread ? COL_ALERT : COL_ACCENT);
     String header = p.from;
     String when = formatPageTime(p.ts);
     if (!when.isEmpty()) header += "  " + when;
+    if (p.hasImage) header += "  (drawing)";
     spr.drawString(header, PAD, y);
     spr.setTextDatum(TR_DATUM);
     spr.setTextColor(COL_DIM);
     spr.drawString(String(v.pageIndex + 1) + "/" + String(store::count()), W - PAD, y);
+}
+
+// The drawing currently on screen, cached so the 1 s status refresh doesn't re-read flash.
+uint8_t imageCache[IMAGE_BYTES];
+uint32_t imageCacheId = 0;
+bool imageCacheOk = false;
+
+void drawDrawing(const ui::View& v) {
+    const Page& p = store::get(v.pageIndex);
+    if (imageCacheId != p.id) {
+        imageCacheOk = store::loadImage(p.id, imageCache);
+        imageCacheId = p.id;
+    }
+
+    // Full screen at native resolution: black ink on white, like the web drawing pad.
+    spr.fillSprite(TFT_WHITE);
+    if (imageCacheOk) {
+        spr.drawBitmap(0, 0, imageCache, IMAGE_W, IMAGE_H, TFT_BLACK);
+    } else {
+        spr.setTextFont(2);
+        spr.setTextDatum(MC_DATUM);
+        spr.setTextColor(COL_DIM);
+        spr.drawString("drawing not available", W / 2, H / 2);
+    }
+
+    // New-page alert: flashing red frame (also visible when the details are hidden).
+    if (v.alerting && v.flashPhase)
+        for (int i = 0; i < 4; i++) spr.drawRect(i, i, W - 2 * i, H - 2 * i, COL_ALERT);
+
+    if (!v.details) return;
+
+    // Overlay: status bar, header band, and the caption (max 2 lines) at the bottom.
+    drawStatusBar(v);
+    spr.fillRect(0, STATUS_H, W, 19, COL_BG);
+    drawHeader(p, v, STATUS_H + 1);
+
+    if (!p.text.isEmpty()) {
+        spr.setTextFont(2);
+        std::vector<String> lines = wrap(p.text, W - 2 * PAD);
+        if (lines.size() > 2) {
+            lines.resize(2);
+            lines.back() += "...";
+        }
+        int bandH = lines.size() * 16 + 6;
+        spr.fillRect(0, H - bandH, W, bandH, COL_BG);
+        spr.setTextDatum(TL_DATUM);
+        spr.setTextColor(COL_FG);
+        for (size_t i = 0; i < lines.size(); i++)
+            spr.drawString(lines[i], PAD, H - bandH + 3 + i * 16);
+    }
+}
+
+void drawPage(const ui::View& v) {
+    const Page& p = store::get(v.pageIndex);
+    int y = STATUS_H + 4;
+    drawHeader(p, v, y);
     y += 18;
     spr.drawFastHLine(PAD, y, W - 2 * PAD, COL_BAR);
     y += 4;
 
     spr.setTextColor(COL_FG);
     drawWrapped(p.text, PAD, y, W - 2 * PAD, H - y - 2);
+}
+
+struct ChipRect {
+    int x, y, w, h;
+};
+
+ChipRect chipRect(ui::InfoButton b) {
+    constexpr int gap = 6, h = 28, y = H - h - 2;
+    constexpr int w = (W - 2 * PAD - 2 * gap) / 3;
+    int i = b == ui::InfoButton::Sound ? 0 : b == ui::InfoButton::Vibration ? 1 : 2;
+    return {PAD + i * (w + gap), y, w, h};
 }
 
 void drawInfo() {
@@ -219,7 +300,8 @@ void drawInfo() {
     const char* st = conn::state() == conn::State::Online       ? "online"
                      : conn::state() == conn::State::Connecting ? "connecting"
                                                                 : "no WiFi";
-    String server = String(SERVER_TLS ? "wss://" : "ws://") + SERVER_HOST + ":" + SERVER_PORT;
+    const Settings& s = settings::get();
+    String server = String(s.serverTls ? "wss://" : "ws://") + s.serverHost + ":" + s.serverPort;
     row("Device", conn::deviceName().isEmpty() ? String("-") : conn::deviceName());
     row("Server", server);
     row("Link", String(st) + (*conn::lastError() && conn::state() != conn::State::Online
@@ -227,11 +309,62 @@ void drawInfo() {
                                   : String("")));
     row("WiFi", WiFi.status() == WL_CONNECTED
                     ? WiFi.SSID() + "  " + WiFi.RSSI() + " dBm  " + WiFi.localIP().toString()
-                    : String("-"));
-    row("Battery", String(ui::batteryVolts(), 2) + " V");
-    row("Last page", "#" + String(store::lastId()));
-    row("Uptime", String(millis() / 60000) + " min, heap " + String(ESP.getFreeHeap() / 1024) + " kB");
-    row("Firmware", FIRMWARE_VERSION);
+                    : s.wifiSsid + (s.wifi2Ssid.isEmpty() ? "" : " / " + s.wifi2Ssid));
+    row("MAC", settings::macAddress());
+    row("Battery", String(ui::batteryVolts(), 2) + " V, up " + String(millis() / 60000) + " min");
+    row("Firmware", String(FIRMWARE_VERSION) + ", last page #" + String(store::lastId()));
+
+    // Bottom row: on-screen buttons (tap on touch boards; physical button shown underneath).
+    auto chip = [&](ui::InfoButton b, const String& label, const char* hint, bool active,
+                    bool enabled) {
+        ChipRect r = chipRect(b);
+        spr.fillRoundRect(r.x, r.y, r.w, r.h, 6, active ? COL_ACCENT : COL_BAR);
+        spr.setTextDatum(MC_DATUM);
+        spr.setTextFont(2);
+        spr.setTextColor(!enabled ? COL_DIM : active ? TFT_BLACK : COL_FG);
+        spr.drawString(label, r.x + r.w / 2, r.y + 10);
+        spr.setTextFont(1);
+        spr.setTextColor(active ? TFT_BLACK : COL_DIM);
+        spr.drawString(hint, r.x + r.w / 2, r.y + r.h - 6);
+    };
+    bool buzzer = alert::hasBuzzer(), motor = alert::hasMotor();
+    chip(ui::InfoButton::Sound, !buzzer ? "no buzzer" : s.soundOn ? "Sound on" : "Sound off", "KEY",
+         buzzer && s.soundOn, buzzer);
+    chip(ui::InfoButton::Vibration,
+         !motor ? "no motor" : s.vibrationOn ? "Vibrate on" : "Vibrate off", "BOOT",
+         motor && s.vibrationOn, motor);
+    chip(ui::InfoButton::Setup, "Setup", "hold KEY", false, true);
+}
+
+// QR code drawing: esp_qrcode_generate() hands the result to a plain C callback.
+struct QrTarget {
+    int x, y, box;
+} qrTarget;
+
+void drawQrCallback(esp_qrcode_handle_t qr) {
+    int n = esp_qrcode_get_size(qr);
+    int scale = max(1, qrTarget.box / (n + 4));  // 2-module quiet zone on each side
+    int size = (n + 4) * scale;
+    int ox = qrTarget.x + (qrTarget.box - size) / 2;
+    int oy = qrTarget.y + (qrTarget.box - size) / 2;
+    spr.fillRect(ox, oy, size, size, TFT_WHITE);
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++)
+            if (esp_qrcode_get_module(qr, x, y))
+                spr.fillRect(ox + (x + 2) * scale, oy + (y + 2) * scale, scale, scale, TFT_BLACK);
+}
+
+// WiFi QR payload; escapes the characters that are special in the WIFI: format.
+String wifiQrPayload(const String& ssid, const String& pass) {
+    auto esc = [](const String& in) {
+        String out;
+        for (char c : in) {
+            if (c == '\\' || c == ';' || c == ',' || c == ':' || c == '"') out += '\\';
+            out += c;
+        }
+        return out;
+    };
+    return "WIFI:T:WPA;S:" + esc(ssid) + ";P:" + esc(pass) + ";;";
 }
 
 }  // namespace
@@ -264,13 +397,70 @@ void setBacklight(uint8_t level) {
 #endif
 }
 
+InfoButton infoHitTest(int x, int y) {
+    for (InfoButton b : {InfoButton::Sound, InfoButton::Vibration, InfoButton::Setup}) {
+        ChipRect r = chipRect(b);
+        // Generous margins: fingertips are big compared to a 1.9" screen.
+        if (x >= r.x - 4 && x < r.x + r.w + 4 && y >= r.y - 10 && y < r.y + r.h + 4) return b;
+    }
+    return InfoButton::None;
+}
+
+bool isDrawing(size_t pageIndex) {
+    return pageIndex < store::count() && store::get(pageIndex).hasImage;
+}
+
 void render(const View& v) {
+    if (!v.infoScreen && isDrawing(v.pageIndex)) {
+        drawDrawing(v);
+        spr.pushSprite(0, 0);
+        return;
+    }
     spr.fillSprite(COL_BG);
     drawStatusBar(v);
     if (v.infoScreen) drawInfo();
     else if (store::count() == 0) drawEmpty();
     else drawPage(v);
     spr.pushSprite(0, 0);
+}
+
+void renderSetup(const String& apSsid, const String& apPassword, const String& mac,
+                 const char* status) {
+    spr.fillSprite(COL_BG);
+    spr.fillRect(0, 0, W, STATUS_H, COL_ACCENT);
+    spr.setTextFont(2);
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextColor(TFT_BLACK);
+    spr.drawString("SETUP MODE", W / 2, STATUS_H / 2);
+
+    // Left: QR code to join the setup network.
+    qrTarget = {0, STATUS_H + 2, H - STATUS_H - 4};
+    esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+    cfg.display_func = drawQrCallback;
+    cfg.max_qrcode_version = 6;
+    String payload = wifiQrPayload(apSsid, apPassword);
+    esp_qrcode_generate(&cfg, payload.c_str());
+
+    // Right: the same information as text.
+    int x = qrTarget.box + 4;
+    int y = STATUS_H + 6;
+    spr.setTextDatum(TL_DATUM);
+    auto line = [&](const String& text, uint16_t col) {
+        spr.setTextColor(col);
+        spr.drawString(text, x, y);
+        y += 16;
+    };
+    line("1. Scan QR, or join WiFi", COL_DIM);
+    line("   " + apSsid, COL_FG);
+    line("   password " + apPassword, COL_FG);
+    line(String("2. ") + status, COL_DIM);
+    y += 4;
+    line("MAC for iotroam:", COL_DIM);
+    line(mac, COL_FG);
+    y += 4;
+    line(touch::available() ? "Cancel: BOOT or hold" : "BOOT: cancel", COL_DIM);
+    spr.pushSprite(0, 0);
+    setBacklight(BRIGHTNESS);
 }
 
 float batteryVolts() {
