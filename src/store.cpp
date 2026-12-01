@@ -143,10 +143,15 @@ void markAllRead() {
     if (changed) save();
 }
 
-void clear() {
+void clearPages() {
     for (const Page& p : pages)
         if (p.hasImage && fsReady) LittleFS.remove(imagePath(p.id));
     pages.clear();
+    save();  // keeps lastSeenId, so a sync doesn't fetch the cleared pages again
+}
+
+void clear() {
+    clearPages();
     lastSeenId = 0;
     prefs.clear();
 }

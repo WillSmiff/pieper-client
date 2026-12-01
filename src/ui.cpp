@@ -278,11 +278,59 @@ struct ChipRect {
     int x, y, w, h;
 };
 
+constexpr int CHIP_GAP = 6, CHIP_H = 28, CHIP_Y = H - CHIP_H - 2;
+
+// Info screen: four buttons in a row.
 ChipRect chipRect(ui::InfoButton b) {
-    constexpr int gap = 6, h = 28, y = H - h - 2;
-    constexpr int w = (W - 2 * PAD - 2 * gap) / 3;
-    int i = b == ui::InfoButton::Sound ? 0 : b == ui::InfoButton::Vibration ? 1 : 2;
-    return {PAD + i * (w + gap), y, w, h};
+    constexpr int w = (W - 2 * PAD - 3 * CHIP_GAP) / 4;
+    int i = b == ui::InfoButton::Sound ? 0
+            : b == ui::InfoButton::Vibration ? 1
+            : b == ui::InfoButton::Clear ? 2
+                                         : 3;
+    return {PAD + i * (w + CHIP_GAP), CHIP_Y, w, CHIP_H};
+}
+
+// Clear-pages confirmation: two buttons.
+ChipRect confirmRect(ui::ConfirmButton b) {
+    constexpr int w = (W - 2 * PAD - CHIP_GAP) / 2;
+    int i = b == ui::ConfirmButton::Clear ? 0 : 1;
+    return {PAD + i * (w + CHIP_GAP), CHIP_Y, w, CHIP_H};
+}
+
+// Button with a label and a small hint line underneath (the physical-button shortcut).
+void drawChip(const ChipRect& r, const String& label, const String& hint, uint16_t fill,
+              uint16_t textCol, uint16_t hintCol) {
+    spr.fillRoundRect(r.x, r.y, r.w, r.h, 6, fill);
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextFont(2);
+    spr.setTextColor(textCol);
+    spr.drawString(label, r.x + r.w / 2, r.y + 10);
+    spr.setTextFont(1);
+    spr.setTextColor(hintCol);
+    spr.drawString(hint, r.x + r.w / 2, r.y + r.h - 6);
+}
+
+bool hit(const ChipRect& r, int x, int y) {
+    // Generous margins: fingertips are big compared to a 1.9" screen.
+    return x >= r.x - 3 && x < r.x + r.w + 3 && y >= r.y - 10 && y < r.y + r.h + 4;
+}
+
+void drawConfirmClear() {
+    size_t n = store::count();
+    spr.setTextDatum(TL_DATUM);
+    spr.setFreeFont(&FreeSansBold9pt7b);
+    spr.setTextColor(COL_FG);
+    spr.drawString("Clear stored pages?", PAD, STATUS_H + 10);
+    spr.setTextFont(2);
+    spr.setTextColor(COL_DIM);
+    spr.drawString("All " + String(n) + (n == 1 ? " page" : " pages") +
+                       " on this pager are deleted.",
+                   PAD, STATUS_H + 40);
+    spr.drawString("WiFi and server settings are kept, and", PAD, STATUS_H + 56);
+    spr.drawString("the server's history is not affected.", PAD, STATUS_H + 72);
+
+    drawChip(confirmRect(ui::ConfirmButton::Clear), "Clear", "hold KEY", COL_ALERT, COL_FG, COL_FG);
+    drawChip(confirmRect(ui::ConfirmButton::Cancel), "Cancel", "BOOT", COL_BAR, COL_FG, COL_DIM);
 }
 
 void drawInfo() {
@@ -315,25 +363,18 @@ void drawInfo() {
     row("Firmware", String(FIRMWARE_VERSION) + ", last page #" + String(store::lastId()));
 
     // Bottom row: on-screen buttons (tap on touch boards; physical button shown underneath).
-    auto chip = [&](ui::InfoButton b, const String& label, const char* hint, bool active,
-                    bool enabled) {
-        ChipRect r = chipRect(b);
-        spr.fillRoundRect(r.x, r.y, r.w, r.h, 6, active ? COL_ACCENT : COL_BAR);
-        spr.setTextDatum(MC_DATUM);
-        spr.setTextFont(2);
-        spr.setTextColor(!enabled ? COL_DIM : active ? TFT_BLACK : COL_FG);
-        spr.drawString(label, r.x + r.w / 2, r.y + 10);
-        spr.setTextFont(1);
-        spr.setTextColor(active ? TFT_BLACK : COL_DIM);
-        spr.drawString(hint, r.x + r.w / 2, r.y + r.h - 6);
+    // Toggles are filled when on; the hint line shows the state and the shortcut.
+    auto toggle = [&](ui::InfoButton b, const char* label, bool fitted, bool on, const char* key) {
+        String hint = !fitted ? String("not fitted") : String(on ? "on - " : "off - ") + key;
+        bool active = fitted && on;
+        drawChip(chipRect(b), label, hint, active ? COL_ACCENT : COL_BAR,
+                 !fitted ? COL_DIM : active ? TFT_BLACK : COL_FG, active ? TFT_BLACK : COL_DIM);
     };
-    bool buzzer = alert::hasBuzzer(), motor = alert::hasMotor();
-    chip(ui::InfoButton::Sound, !buzzer ? "no buzzer" : s.soundOn ? "Sound on" : "Sound off", "KEY",
-         buzzer && s.soundOn, buzzer);
-    chip(ui::InfoButton::Vibration,
-         !motor ? "no motor" : s.vibrationOn ? "Vibrate on" : "Vibrate off", "BOOT",
-         motor && s.vibrationOn, motor);
-    chip(ui::InfoButton::Setup, "Setup", "hold KEY", false, true);
+    toggle(ui::InfoButton::Sound, "Sound", alert::hasBuzzer(), s.soundOn, "KEY");
+    toggle(ui::InfoButton::Vibration, "Vibrate", alert::hasMotor(), s.vibrationOn, "BOOT");
+    drawChip(chipRect(ui::InfoButton::Clear), "Clear", "KEY+BOOT", COL_BAR,
+             store::count() ? COL_FG : COL_DIM, COL_DIM);
+    drawChip(chipRect(ui::InfoButton::Setup), "Setup", "hold KEY", COL_BAR, COL_FG, COL_DIM);
 }
 
 // QR code drawing: esp_qrcode_generate() hands the result to a plain C callback.
@@ -398,12 +439,16 @@ void setBacklight(uint8_t level) {
 }
 
 InfoButton infoHitTest(int x, int y) {
-    for (InfoButton b : {InfoButton::Sound, InfoButton::Vibration, InfoButton::Setup}) {
-        ChipRect r = chipRect(b);
-        // Generous margins: fingertips are big compared to a 1.9" screen.
-        if (x >= r.x - 4 && x < r.x + r.w + 4 && y >= r.y - 10 && y < r.y + r.h + 4) return b;
-    }
+    for (InfoButton b :
+         {InfoButton::Sound, InfoButton::Vibration, InfoButton::Clear, InfoButton::Setup})
+        if (hit(chipRect(b), x, y)) return b;
     return InfoButton::None;
+}
+
+ConfirmButton confirmHitTest(int x, int y) {
+    for (ConfirmButton b : {ConfirmButton::Clear, ConfirmButton::Cancel})
+        if (hit(confirmRect(b), x, y)) return b;
+    return ConfirmButton::None;
 }
 
 bool isDrawing(size_t pageIndex) {
@@ -418,7 +463,8 @@ void render(const View& v) {
     }
     spr.fillSprite(COL_BG);
     drawStatusBar(v);
-    if (v.infoScreen) drawInfo();
+    if (v.infoScreen && v.confirmClear) drawConfirmClear();
+    else if (v.infoScreen) drawInfo();
     else if (store::count() == 0) drawEmpty();
     else drawPage(v);
     spr.pushSprite(0, 0);

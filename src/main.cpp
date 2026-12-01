@@ -13,7 +13,11 @@
 // On the info screen:
 //   KEY                       -> sound on/off                   tap "Sound"
 //   BOOT                      -> vibration on/off               tap "Vibrate"
+//   hold KEY + BOOT together  -> clear stored pages (confirm)   tap "Clear"
 //   hold KEY                  -> setup mode                     tap "Setup"
+// On the clear confirmation:
+//   hold KEY                  -> clear                          tap "Clear"
+//   any other button          -> cancel                         tap elsewhere
 //   hold KEY while powering up -> setup mode
 // Setup mode also starts automatically while the pager is not configured.
 
@@ -96,6 +100,7 @@ bool onPage(const Page& page, const uint8_t* image) {
                   page.from.c_str(), page.text.c_str());
     view.pageIndex = 0;
     view.infoScreen = false;
+    view.confirmClear = false;
     view.alerting = true;
     alertUntil = millis() + ALERT_DURATION_MS;
     alert::newPage();  // a burst of pages (e.g. after a sync) chimes only once
@@ -117,6 +122,22 @@ void toggleVibration() {
     s.vibrationOn = !s.vibrationOn;
     settings::save(s);
     if (s.vibrationOn) alert::previewVibration();
+}
+
+void closeInfo() {
+    view.infoScreen = false;
+    view.confirmClear = false;
+}
+
+void askClearPages() {
+    if (store::count()) view.confirmClear = true;
+}
+
+void clearPages() {
+    store::clearPages();
+    Serial.println("stored pages cleared");
+    view.pageIndex = 0;
+    closeInfo();  // the empty "No pages yet" screen confirms it worked
 }
 
 void olderPage() {
@@ -145,8 +166,13 @@ bool preamble() {
 void handleButton(bool isBoot, Button::Event ev) {
     if (ev == Button::None || preamble()) return;
 
+    if (view.confirmClear) {
+        if (!isBoot && ev == Button::Long) clearPages();
+        else view.confirmClear = false;  // anything else cancels
+        return;
+    }
     if (view.infoScreen) {
-        if (isBoot && ev == Button::Long) view.infoScreen = false;
+        if (isBoot && ev == Button::Long) closeInfo();
         else if (!isBoot && ev == Button::Long) setupmode::run();  // never returns
         else if (isBoot) toggleVibration();
         else toggleSound();
@@ -158,20 +184,34 @@ void handleButton(bool isBoot, Button::Event ev) {
     else olderPage();
 }
 
+// Both buttons held together. Only used on the info screen (clear pages), where it's
+// unlikely to happen by accident; the confirmation step guards it further.
+void handleBothHeld() {
+    if (preamble()) return;
+    if (view.infoScreen && !view.confirmClear) askClearPages();
+}
+
 void handleTouch(const touch::Event& ev) {
     using G = touch::Gesture;
     if (ev.type == G::None || preamble()) return;
 
+    if (view.confirmClear) {
+        if (ev.type == G::Tap && ui::confirmHitTest(ev.x, ev.y) == ui::ConfirmButton::Clear)
+            clearPages();
+        else view.confirmClear = false;  // Cancel, tap elsewhere, swipe or hold
+        return;
+    }
     if (view.infoScreen) {
         if (ev.type == G::Tap) {
             switch (ui::infoHitTest(ev.x, ev.y)) {
                 case ui::InfoButton::Sound: if (alert::hasBuzzer()) toggleSound(); return;
                 case ui::InfoButton::Vibration: if (alert::hasMotor()) toggleVibration(); return;
+                case ui::InfoButton::Clear: askClearPages(); return;
                 case ui::InfoButton::Setup: setupmode::run();  // never returns
                 default: break;
             }
         }
-        view.infoScreen = false;  // tap elsewhere, swipe or hold closes the info screen
+        closeInfo();  // tap elsewhere, swipe or hold closes the info screen
         return;
     }
     switch (ev.type) {
@@ -226,8 +266,16 @@ void loop() {
         dirty = true;
     }
 
-    handleButton(true, btnBoot.poll());
-    handleButton(false, btnKey.poll());
+    Button::Event bootEv = btnBoot.poll();
+    Button::Event keyEv = btnKey.poll();
+    if ((bootEv == Button::Long || keyEv == Button::Long) && btnBoot.down && btnKey.down) {
+        // Both held: swallow the individual long/short events of both buttons.
+        btnBoot.longFired = btnKey.longFired = true;
+        handleBothHeld();
+    } else {
+        handleButton(true, bootEv);
+        handleButton(false, keyEv);
+    }
     handleTouch(touch::poll());
 
     uint32_t now = millis();
@@ -250,6 +298,7 @@ void loop() {
     if (screenOn && !view.alerting && now - lastActivity > SCREEN_TIMEOUT_MS) {
         screenOn = false;
         view.infoScreen = false;
+        view.confirmClear = false;
         ui::setBacklight(0);
     }
 

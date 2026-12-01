@@ -30,5 +30,6 @@ bool loadImage(uint32_t id, uint8_t* out);  // out must hold IMAGE_BYTES
 uint32_t lastId();
 size_t unreadCount();
 void markAllRead();
-void clear();  // erase all pages and drawings
+void clearPages();  // erase all pages and drawings, but remember the last page id
+void clear();       // factory reset: also forget the last page id
 }  // namespace store

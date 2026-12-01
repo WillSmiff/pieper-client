@@ -44,13 +44,21 @@ acknowledgement back to the server. It runs on the T-Display S3 with or without 
 | show sender, time and caption of a drawing again | hold **KEY** | tap |
 | *info screen:* sound on/off | **KEY** | tap **Sound** |
 | *info screen:* vibration on/off | **BOOT** | tap **Vibrate** |
+| *info screen:* clear stored pages | hold **KEY** + **BOOT** together | tap **Clear** |
+| *clear confirmation:* clear | hold **KEY** | tap **Clear** |
+| *clear confirmation:* cancel | any other button | tap **Cancel** or anywhere else |
 | *info screen:* setup mode | hold **KEY** | tap **Setup** |
 | setup mode at power-up | hold **KEY** while powering on or resetting | |
 | leave setup mode without saving | **BOOT** | hold the screen |
 
-The info screen shows the device name, server, WiFi/IP, MAC, battery and firmware, with three
-on-screen buttons along the bottom. Each is labelled with its physical-button shortcut. Turning
-sound or vibration on plays a short sample.
+The info screen shows the device name, server, WiFi/IP, MAC, battery and firmware, with four
+on-screen buttons along the bottom (Sound, Vibrate, Clear, Setup). Each is labelled with its
+physical-button shortcut. Turning sound or vibration on plays a short sample.
+
+**Clear** deletes all pages and drawings stored on the pager, after a confirmation. WiFi, server
+and alert settings are kept, and the server's history is not touched. The pager still remembers
+the last page id it received, so cleared pages don't come back when it reconnects. Only new pages
+appear.
 
 ## Build and flash
 
