@@ -72,15 +72,18 @@ uint32_t alertUntil = 0;
 uint32_t lastRender = 0;
 uint32_t detailsUntil = 0;
 
-// Drawings are shown full screen; the details overlay hides after a few seconds.
-void showDetails() {
-    view.details = true;
+using Details = ui::View::Details;
+
+// Drawings are shown full screen. Labels/overlay on top of them hide after a few seconds
+// (unread drawings keep their corner labels until acknowledged).
+void showDetails(Details level) {
+    view.details = level;
     detailsUntil = millis() + DRAWING_DETAILS_MS;
 }
 
 void wake() {
     lastActivity = millis();
-    showDetails();
+    showDetails(Details::Badge);
     if (!screenOn) {
         screenOn = true;
         ui::setBacklight(BRIGHTNESS);
@@ -158,6 +161,7 @@ bool preamble() {
         stopAlert();
         store::markAllRead();
         view.pageIndex = 0;
+        view.details = Details::None;  // acknowledging a drawing reveals all of it
         return true;
     }
     return false;
@@ -179,7 +183,7 @@ void handleButton(bool isBoot, Button::Event ev) {
         return;
     }
     if (isBoot && ev == Button::Long) view.infoScreen = true;
-    else if (!isBoot && ev == Button::Long) return;  // wake() already re-showed drawing details
+    else if (!isBoot && ev == Button::Long) showDetails(Details::Full);  // drawing details
     else if (isBoot) newerPage();
     else olderPage();
 }
@@ -193,7 +197,9 @@ void handleBothHeld() {
 
 void handleTouch(const touch::Event& ev) {
     using G = touch::Gesture;
-    if (ev.type == G::None || preamble()) return;
+    if (ev.type == G::None) return;
+    Details before = view.details;
+    if (preamble()) return;
 
     if (view.confirmClear) {
         if (ev.type == G::Tap && ui::confirmHitTest(ev.x, ev.y) == ui::ConfirmButton::Clear)
@@ -218,7 +224,11 @@ void handleTouch(const touch::Event& ev) {
         case G::LongPress: view.infoScreen = true; break;
         case G::SwipeLeft: olderPage(); break;
         case G::SwipeRight: newerPage(); break;
-        default: break;  // tap: wake() already re-showed drawing details
+        case G::Tap:  // drawing details on/off
+            if (before == Details::Full) view.details = Details::None;
+            else showDetails(Details::Full);
+            break;
+        default: break;
     }
 }
 
@@ -302,15 +312,17 @@ void loop() {
         ui::setBacklight(0);
     }
 
-    // Hide the details overlay on drawings after a while (kept while alerting).
-    if (view.details && !view.alerting && (int32_t)(now - detailsUntil) >= 0) {
-        view.details = false;
+    // Hide labels/overlay on drawings after a while. (Unread drawings keep their corner
+    // labels regardless; the renderer takes care of that.)
+    if (view.details != Details::None && (int32_t)(now - detailsUntil) >= 0) {
+        view.details = Details::None;
         if (ui::isDrawing(view.pageIndex) && !view.infoScreen) dirty = true;
     }
 
-    // Redraw on changes, and once a second for the clock / battery / RSSI (not needed for a
-    // drawing without overlay, which has no live elements).
-    bool bareDrawing = ui::isDrawing(view.pageIndex) && !view.details && !view.infoScreen;
+    // Redraw on changes, and once a second for the clock / battery / RSSI. A drawing has no
+    // live elements unless the full overlay (with status bar) is shown.
+    bool bareDrawing =
+        ui::isDrawing(view.pageIndex) && view.details != Details::Full && !view.infoScreen;
     if (screenOn && (dirty || (now - lastRender > 1000 && !bareDrawing))) {
         ui::render(view);
         lastRender = now;

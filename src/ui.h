@@ -9,7 +9,13 @@ struct View {
     bool confirmClear = false;  // info screen: "Clear stored pages?" confirmation
     bool alerting = false;  // new page alert active
     bool flashPhase = false;
-    bool details = true;    // drawings: overlay status bar, sender/time and caption
+    // Drawings: what is shown on top of the drawing.
+    //   None:  nothing, the whole drawing is visible
+    //   Badge: small sender/time (and caption) labels in the emptiest corners
+    //   Full:  status bar, header (sender, time, position) and caption
+    // Unread drawings always get at least Badge.
+    enum class Details { None, Badge, Full };
+    Details details = Details::Badge;
 };
 
 // True if the given page is a drawing (shown full screen).

@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "alert.h"
+#include "badges.h"
 #include "conn.h"
 #include "settings.h"
 #include "touch.h"
@@ -217,6 +218,50 @@ uint8_t imageCache[IMAGE_BYTES];
 uint32_t imageCacheId = 0;
 bool imageCacheOk = false;
 
+// Small labels on top of a drawing: "sender  time" in the corner with the least ink, the
+// caption (max 2 lines) in the emptiest corner that's left. Keeps most of the drawing visible.
+void drawBadges(const Page& p) {
+    constexpr int MARGIN = 6;  // clear of the 4 px alert frame
+    constexpr int PADX = 6, LINE_H = 16;
+    spr.setTextFont(2);
+
+    String label = p.from;
+    String when = formatPageTime(p.ts);
+    if (!when.isEmpty()) label += "  " + when;
+    int senderW = min(spr.textWidth(label) + 2 * PADX, W - 2 * MARGIN);
+    int senderH = LINE_H + 4;
+
+    std::vector<String> lines;
+    int captionW = 0, captionH = 0;
+    if (!p.text.isEmpty()) {
+        lines = wrap(p.text, W - 2 * MARGIN - 2 * PADX);
+        if (lines.size() > 2) {
+            lines.resize(2);
+            lines.back() += "...";
+        }
+        for (const String& l : lines) captionW = max(captionW, (int)spr.textWidth(l));
+        captionW = min(captionW + 2 * PADX, W - 2 * MARGIN);
+        captionH = lines.size() * LINE_H + 4;
+    }
+
+    badges::Placement pl = badges::place(imageCacheOk ? imageCache : nullptr, IMAGE_W, IMAGE_H,
+                                         senderW, senderH, captionW, captionH, MARGIN);
+
+    spr.setTextDatum(TL_DATUM);
+    const badges::Box& s = pl.sender;
+    spr.fillRoundRect(s.x, s.y, s.w, s.h, 5, COL_BG);
+    spr.setTextColor(p.unread ? COL_ALERT : COL_ACCENT);
+    spr.drawString(label, s.x + PADX, s.y + 2);
+
+    if (!pl.caption.empty()) {
+        const badges::Box& c = pl.caption;
+        spr.fillRoundRect(c.x, c.y, c.w, c.h, 5, COL_BG);
+        spr.setTextColor(COL_FG);
+        for (size_t i = 0; i < lines.size(); i++)
+            spr.drawString(lines[i], c.x + PADX, c.y + 2 + i * LINE_H);
+    }
+}
+
 void drawDrawing(const ui::View& v) {
     const Page& p = store::get(v.pageIndex);
     if (imageCacheId != p.id) {
@@ -235,13 +280,20 @@ void drawDrawing(const ui::View& v) {
         spr.drawString("drawing not available", W / 2, H / 2);
     }
 
-    // New-page alert: flashing red frame (also visible when the details are hidden).
+    // New-page alert: flashing red frame.
     if (v.alerting && v.flashPhase)
         for (int i = 0; i < 4; i++) spr.drawRect(i, i, W - 2 * i, H - 2 * i, COL_ALERT);
 
-    if (!v.details) return;
+    using D = ui::View::Details;
+    D level = v.details;
+    if (p.unread && level == D::None) level = D::Badge;  // new drawings always show the sender
+    if (level == D::None) return;
+    if (level == D::Badge) {
+        drawBadges(p);
+        return;
+    }
 
-    // Overlay: status bar, header band, and the caption (max 2 lines) at the bottom.
+    // Full overlay: status bar, header band, and the caption (max 2 lines) at the bottom.
     drawStatusBar(v);
     spr.fillRect(0, STATUS_H, W, 19, COL_BG);
     drawHeader(p, v, STATUS_H + 1);

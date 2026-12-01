@@ -19,8 +19,11 @@ acknowledgement back to the server. It runs on the T-Display S3 with or without 
   device was offline still arrive.
 - Keeps the last 10 pages in flash, so they survive a reboot. You can browse them with the buttons.
 - **Drawings** from the web UI are shown full screen at native resolution (320×170, black on
-  white). The sender, time and caption appear as an overlay while the page is new and for 5 s after
-  opening it, then hide so the whole drawing is visible. Hold **KEY** to show them again.
+  white). While a drawing is new, the sender and time appear as a small label in whichever corner
+  of the drawing has the least ink, and the caption goes in the emptiest remaining corner, so nearly
+  all of the drawing stays visible. A flashing red frame signals that it's new. Acknowledging it
+  removes the labels and leaves the drawing completely unobstructed. Tap, or hold **KEY**, to see
+  the full details (status bar, sender, time, position, caption) for 5 s.
 - Chooses the largest font that fits the message and wraps on word boundaries. UTF-8 is converted
   to ASCII (é becomes e, € becomes EUR, and so on), because the display fonts only have ASCII.
 - Status bar with the clock (NTP, local time zone), connection state, WiFi signal and battery.
@@ -41,7 +44,7 @@ acknowledgement back to the server. It runs on the T-Display S3 with or without 
 | older page | **KEY** (GPIO14) | swipe left |
 | newer page | **BOOT** (GPIO0) | swipe right |
 | info screen on/off | hold **BOOT** | hold the screen (closes with any tap) |
-| show sender, time and caption of a drawing again | hold **KEY** | tap |
+| full details of a drawing (status bar, sender, time, caption) | hold **KEY** | tap (tap again to hide) |
 | *info screen:* sound on/off | **KEY** | tap **Sound** |
 | *info screen:* vibration on/off | **BOOT** | tap **Vibrate** |
 | *info screen:* clear stored pages | hold **KEY** + **BOOT** together | tap **Clear** |
@@ -171,6 +174,7 @@ flip the mirror settings until the reported screen coordinates match: (0,0) top-
 | `src/setupmode.cpp` | setup access point, captive portal and configuration web page |
 | `src/store.cpp` | page history and last-seen id in NVS; drawings as files in LittleFS |
 | `src/ui.cpp` | rendering with TFT_eSPI into a full-screen sprite |
+| `src/badges.h` | placement of the corner labels on drawings (least-ink corner), plain C++ |
 | `src/text.cpp` | UTF-8 to ASCII conversion, timestamp parsing and formatting |
 | `platformio.ini` | board, libraries and the TFT_eSPI pin configuration for the T-Display S3 |
 
