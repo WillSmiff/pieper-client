@@ -36,7 +36,39 @@ static const char* transliterate(uint32_t cp) {
     }
 }
 
-String utf8ToAscii(const char* in) {
+bool isSupported(uint32_t cp) {
+    if (cp >= 0x20 && cp < 0x7F) return true;
+    if (cp >= 0xA1 && cp <= 0xFF) return cp != 0xAD;
+    switch (cp) {
+        case 0x20AC: case 0x2018: case 0x2019: case 0x201C: case 0x201D: case 0x2013:
+        case 0x2014: case 0x2026: case 0x2022: case 0x0152: case 0x0153: case 0x0160:
+        case 0x0161: case 0x017D: case 0x017E: case 0x0178:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void appendUtf8(String& out, uint32_t cp) {
+    char buf[4];
+    if (cp < 0x80) {
+        out += (char)cp;
+        return;
+    }
+    if (cp < 0x800) {
+        buf[0] = (char)(0xC0 | (cp >> 6));
+        buf[1] = (char)(0x80 | (cp & 0x3F));
+        buf[2] = 0;
+    } else {  // everything supported is in the BMP
+        buf[0] = (char)(0xE0 | (cp >> 12));
+        buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[2] = (char)(0x80 | (cp & 0x3F));
+        buf[3] = 0;
+    }
+    out += buf;
+}
+
+static String convert(const char* in, bool keepSupported) {
     String out;
     if (!in) return out;
     const uint8_t* p = reinterpret_cast<const uint8_t*>(in);
@@ -58,11 +90,16 @@ String utf8ToAscii(const char* in) {
         }
         if (!ok) { out += '?'; continue; }
         if (cp >= 0xFE00 && cp <= 0xFE0F) continue;  // emoji variation selectors
-        if (cp == 0x200D) continue;                   // zero-width joiner
-        out += transliterate(cp);
+        if (cp == 0x200D || cp == 0xAD) continue;     // zero-width joiner, soft hyphen
+        if (keepSupported && isSupported(cp)) appendUtf8(out, cp);
+        else out += transliterate(cp);
     }
     return out;
 }
+
+String sanitizeUtf8(const char* in) { return convert(in, true); }
+
+String utf8ToAscii(const char* in) { return convert(in, false); }
 
 // Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's algorithm).
 static long daysFromCivil(int y, unsigned m, unsigned d) {

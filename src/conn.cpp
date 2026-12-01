@@ -69,7 +69,7 @@ void handleMessage(const uint8_t* payload, size_t len) {
         Page page;
         page.id = doc["id"] | 0u;
         page.from = utf8ToAscii(doc["from"] | "?");
-        page.text = utf8ToAscii(doc["text"] | "");
+        page.text = sanitizeUtf8(doc["text"] | "");  // accents kept for the smooth fonts
         page.ts = parseIsoUtc(doc["ts"] | "");
         page.unread = true;
         if (page.id == 0) return;

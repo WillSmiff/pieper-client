@@ -25,10 +25,13 @@ acknowledgement back to the server. It runs on the T-Display S3 with or without 
   removes the labels and leaves the drawing completely unobstructed. Tap, or hold **KEY**, to see
   the full details (status bar, sender, time, position, caption) for 5 s.
 - **Text size adapts to the page length:** the largest size that fits without splitting words is
-  used: bold 24 pt (2 lines, about 20–25 characters), bold 18 pt (3 lines), 12 pt (4), 9 pt (5),
-  then a small font (6 lines). Short pages of one or two lines are centred; longer ones are
-  left-aligned. The steps are in `BODY_FONTS` in `src/ui.cpp`. UTF-8 is converted to ASCII
-  (é becomes e, € becomes EUR, and so on), because the display fonts only have ASCII.
+  used: 44 px bold (2 lines, about 20 characters), 33 px bold (3 lines), 23 px (4), 18 px (5),
+  then 14 px (6 lines). Short pages of one or two lines are centred; longer ones are
+  left-aligned. All sizes are **anti-aliased** (DejaVu Sans), so they stay smooth instead of
+  jagged. The steps are in `BODY_FONTS` in `src/ui.cpp`.
+- **Accented characters** are shown as they are: all of Latin-1 (é, ë, ü, ñ, ç, ß, ø, …) plus
+  € ‘ ’ “ ” – — … • Œ œ Š š Ž ž Ÿ. Anything else is transliterated (ĳ becomes ij, → becomes ->)
+  or shown as `?`; emoji are not supported. Sender names and the header stay ASCII.
 - Status bar with the clock (NTP, local time zone), connection state, WiFi signal and battery.
 - The backlight turns off after 30 s of inactivity and comes back on for a new page or a button
   press.
@@ -178,8 +181,34 @@ flip the mirror settings until the reported screen coordinates match: (0,0) top-
 | `src/store.cpp` | page history and last-seen id in NVS; drawings as files in LittleFS |
 | `src/ui.cpp` | rendering with TFT_eSPI into a full-screen sprite |
 | `src/badges.h` | placement of the corner labels on drawings (least-ink corner), plain C++ |
-| `src/text.cpp` | UTF-8 to ASCII conversion, timestamp parsing and formatting |
+| `src/fonts/` | generated anti-aliased fonts (DejaVu Sans, see `LICENSE_DEJAVU.txt`) |
+| `src/text.cpp` | UTF-8 clean-up (keeps the characters the fonts have), timestamps |
+| `tools/make_vlw.py` | generates those fonts from a `.ttf` file |
 | `platformio.ini` | board, libraries and the TFT_eSPI pin configuration for the T-Display S3 |
+
+### Regenerating the fonts
+
+The message fonts are anti-aliased TFT_eSPI fonts, generated from TrueType fonts with Pillow
+(`pip install pillow`; Anaconda's Pillow lacks FreeType, so use a plain venv):
+
+```bash
+python tools/make_vlw.py path/to/DejaVuSans-Bold.ttf 44 dejavu_bold_44 --preview p44.png
+python tools/make_vlw.py path/to/DejaVuSans-Bold.ttf 33 dejavu_bold_33
+python tools/make_vlw.py path/to/DejaVuSans.ttf 23 dejavu_23
+python tools/make_vlw.py path/to/DejaVuSans.ttf 18 dejavu_18
+python tools/make_vlw.py path/to/DejaVuSans.ttf 14 dejavu_14
+```
+
+`DejaVuSans.ttf` and `DejaVuSans-Bold.ttf` ship with matplotlib (`mpl-data/fonts/ttf/`) and are
+freely licensed. The default character set (`--chars latin`) is ASCII, Latin-1 and the extras
+listed above. It must match `isSupported()` in `src/text.cpp`: characters missing from the font
+would otherwise show as blanks. `--preview` renders an accented sample line by decoding the
+output the way TFT_eSPI does, so you can check the result without flashing.
+
+A different size or font needs a matching entry in `BODY_FONTS`: the script prints the ascent
+and descent, which go in as `ascent` and (summed, plus a little) the line height. The ascent is
+measured over ASCII only; accents on capitals stick out a few pixels above it, which is why text
+is drawn on the baseline.
 
 ## Notes
 

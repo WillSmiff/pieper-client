@@ -7,6 +7,11 @@
 #include <vector>
 
 #include "config.h"
+#include "fonts/dejavu_14.h"
+#include "fonts/dejavu_18.h"
+#include "fonts/dejavu_23.h"
+#include "fonts/dejavu_bold_33.h"
+#include "fonts/dejavu_bold_44.h"
 #include "alert.h"
 #include "badges.h"
 #include "conn.h"
@@ -36,24 +41,49 @@ constexpr uint16_t COL_WARN = TFT_ORANGE;
 
 // ------------------------------------------------------------ text layout
 
+// Anti-aliased .vlw fonts (tools/make_vlw.py) with ASCII, Latin-1 and a few extras, so
+// message text keeps its accents. Text is drawn on the baseline: accents on capitals
+// stick out above the ASCII line box instead of pushing all lines down.
 struct Font {
-    const GFXfont* gfx;  // nullptr -> built-in font 2
-    int lineH;           // line spacing; tighter than the font's own for the big sizes
+    const uint8_t* data;
+    int ascent;  // ASCII ascent as printed by make_vlw.py (line top to baseline)
+    int lineH;   // line spacing; tighter than the font's own for the big sizes
 };
 // Largest first. Short pages get big bold text; longer ones step down. With the
-// ~120 px message area: 24pt = 2 lines, 18pt = 3, 12pt = 4, 9pt = 5, font 2 = 6.
+// ~120 px message area: 44 px = 2 lines, 33 px = 3, 23 px = 4, 18 px = 5, 14 px = 6.
 const Font BODY_FONTS[] = {
-    {&FreeSansBold24pt7b, 46},
-    {&FreeSansBold18pt7b, 35},
-    {&FreeSans12pt7b, 29},
-    {&FreeSans9pt7b, 22},
-    {nullptr, 18},
+    {dejavu_bold_44, 35, 46},
+    {dejavu_bold_33, 26, 35},
+    {dejavu_23, 18, 29},
+    {dejavu_18, 14, 22},
+    {dejavu_14, 11, 18},
 };
+const Font SMALL_FONT = {dejavu_14, 11, 16};  // labels and captions on drawings
+const char* const ELLIPSIS = "\xE2\x80\xA6";  // U+2026, in the smooth fonts
 constexpr int CENTER_MAX_LINES = 2;  // pages of up to this many lines are centred
 
+// While a smooth font is loaded, TFT_eSPI uses it for all text (setFreeFont/setTextFont
+// don't unload it), so it must be released after use.
+const uint8_t* loadedSmooth = nullptr;
+
+void releaseSmoothFont() {
+    if (loadedSmooth) {
+        spr.unloadFont();
+        loadedSmooth = nullptr;
+    }
+}
+
 void useFont(const Font& f) {
-    if (f.gfx) spr.setFreeFont(f.gfx);
-    else spr.setTextFont(2);
+    if (loadedSmooth != f.data) {
+        spr.loadFont(f.data);
+        loadedSmooth = f.data;
+    }
+}
+
+// Largest index <= i that is not inside a UTF-8 sequence (minimum 1).
+int utf8Boundary(const String& s, int i) {
+    while (i > 1 && ((uint8_t)s[i] & 0xC0) == 0x80) i--;
+    return i;
 }
 
 // Greedy word wrap using the sprite's current font. Sets *hardBreak if a word was wider
@@ -84,8 +114,9 @@ std::vector<String> wrap(const String& text, int maxWidth, bool* hardBreak = nul
             // Hard-break words that are wider than a whole line.
             while (spr.textWidth(word) > maxWidth) {
                 if (hardBreak) *hardBreak = true;
-                int n = word.length() - 1;
-                while (n > 1 && spr.textWidth(word.substring(0, n)) > maxWidth) n--;
+                int n = utf8Boundary(word, word.length() - 1);
+                while (n > 1 && spr.textWidth(word.substring(0, n)) > maxWidth)
+                    n = utf8Boundary(word, n - 1);
                 lines.push_back(word.substring(0, n));
                 word = word.substring(n);
             }
@@ -101,14 +132,16 @@ std::vector<String> wrap(const String& text, int maxWidth, bool* hardBreak = nul
 // Draws text into the box using the largest font it fits in without splitting words
 // (truncating if even the smallest font doesn't fit). Short texts (1-2 lines) are
 // centred in the box; longer ones are left-aligned from the top.
-void drawWrapped(const String& text, int x, int y, int w, int h) {
+void drawWrapped(const String& text, int x, int y, int w, int h, uint16_t fg = COL_FG,
+                 uint16_t bg = COL_BG) {
     std::vector<String> lines;
-    int lineH = 0;
+    int lineH = 0, ascent = 0;
     const size_t nFonts = sizeof BODY_FONTS / sizeof BODY_FONTS[0];
     for (size_t i = 0; i < nFonts; i++) {
         const Font& f = BODY_FONTS[i];
         useFont(f);
         lineH = f.lineH;
+        ascent = f.ascent;
         bool hardBreak = false;
         lines = wrap(text, w, &hardBreak);
         bool last = i == nFonts - 1;
@@ -117,18 +150,23 @@ void drawWrapped(const String& text, int x, int y, int w, int h) {
     int maxLines = h / lineH;
     if ((int)lines.size() > maxLines) {
         lines.resize(maxLines);
-        lines.back() += "...";
+        lines.back() += ELLIPSIS;
     }
 
+    // Smooth fonts blend their edges with the text background colour (not with what's
+    // already in the frame buffer), so it must match the actual background.
+    spr.setTextColor(fg, bg);
     if ((int)lines.size() <= CENTER_MAX_LINES) {
         int top = y + (h - (int)lines.size() * lineH) / 2;
-        spr.setTextDatum(TC_DATUM);
+        spr.setTextDatum(C_BASELINE);
         for (size_t i = 0; i < lines.size(); i++)
-            spr.drawString(lines[i], x + w / 2, top + i * lineH);
+            spr.drawString(lines[i], x + w / 2, top + ascent + i * lineH);
     } else {
-        spr.setTextDatum(TL_DATUM);
-        for (size_t i = 0; i < lines.size(); i++) spr.drawString(lines[i], x, y + i * lineH);
+        spr.setTextDatum(L_BASELINE);
+        for (size_t i = 0; i < lines.size(); i++)
+            spr.drawString(lines[i], x, y + ascent + i * lineH);
     }
+    releaseSmoothFont();
 }
 
 // ------------------------------------------------------------ status bar
@@ -248,14 +286,15 @@ bool imageCacheOk = false;
 // caption (max 2 lines) in the emptiest corner that's left. Keeps most of the drawing visible.
 void drawBadges(const Page& p) {
     constexpr int MARGIN = 6;  // clear of the 4 px alert frame
-    constexpr int PADX = 6, LINE_H = 16;
-    spr.setTextFont(2);
+    constexpr int PADX = 6;
+    const int LINE_H = SMALL_FONT.lineH;
+    useFont(SMALL_FONT);  // sender and caption; the caption may have accents
 
     String label = p.from;
     String when = formatPageTime(p.ts);
     if (!when.isEmpty()) label += "  " + when;
     int senderW = min(spr.textWidth(label) + 2 * PADX, W - 2 * MARGIN);
-    int senderH = LINE_H + 4;
+    int senderH = LINE_H + 5;
 
     std::vector<String> lines;
     int captionW = 0, captionH = 0;
@@ -263,29 +302,32 @@ void drawBadges(const Page& p) {
         lines = wrap(p.text, W - 2 * MARGIN - 2 * PADX);
         if (lines.size() > 2) {
             lines.resize(2);
-            lines.back() += "...";
+            lines.back() += ELLIPSIS;
         }
         for (const String& l : lines) captionW = max(captionW, (int)spr.textWidth(l));
         captionW = min(captionW + 2 * PADX, W - 2 * MARGIN);
-        captionH = lines.size() * LINE_H + 4;
+        captionH = lines.size() * LINE_H + 5;
     }
 
     badges::Placement pl = badges::place(imageCacheOk ? imageCache : nullptr, IMAGE_W, IMAGE_H,
                                          senderW, senderH, captionW, captionH, MARGIN);
 
-    spr.setTextDatum(TL_DATUM);
+    // Baseline 4 px + ascent below the box top leaves room for accents on capitals.
+    const int base = 4 + SMALL_FONT.ascent;
+    spr.setTextDatum(L_BASELINE);
     const badges::Box& s = pl.sender;
     spr.fillRoundRect(s.x, s.y, s.w, s.h, 5, COL_BG);
-    spr.setTextColor(p.unread ? COL_ALERT : COL_ACCENT);
-    spr.drawString(label, s.x + PADX, s.y + 2);
+    spr.setTextColor(p.unread ? COL_ALERT : COL_ACCENT, COL_BG);
+    spr.drawString(label, s.x + PADX, s.y + base);
 
     if (!pl.caption.empty()) {
         const badges::Box& c = pl.caption;
         spr.fillRoundRect(c.x, c.y, c.w, c.h, 5, COL_BG);
-        spr.setTextColor(COL_FG);
+        spr.setTextColor(COL_FG, COL_BG);
         for (size_t i = 0; i < lines.size(); i++)
-            spr.drawString(lines[i], c.x + PADX, c.y + 2 + i * LINE_H);
+            spr.drawString(lines[i], c.x + PADX, c.y + base + i * LINE_H);
     }
+    releaseSmoothFont();
 }
 
 void drawDrawing(const ui::View& v) {
@@ -325,18 +367,20 @@ void drawDrawing(const ui::View& v) {
     drawHeader(p, v, STATUS_H + 1);
 
     if (!p.text.isEmpty()) {
-        spr.setTextFont(2);
+        useFont(SMALL_FONT);
         std::vector<String> lines = wrap(p.text, W - 2 * PAD);
         if (lines.size() > 2) {
             lines.resize(2);
-            lines.back() += "...";
+            lines.back() += ELLIPSIS;
         }
-        int bandH = lines.size() * 16 + 6;
+        const int lineH = SMALL_FONT.lineH;
+        int bandH = lines.size() * lineH + 7;
         spr.fillRect(0, H - bandH, W, bandH, COL_BG);
-        spr.setTextDatum(TL_DATUM);
-        spr.setTextColor(COL_FG);
+        spr.setTextDatum(L_BASELINE);
+        spr.setTextColor(COL_FG, COL_BG);
         for (size_t i = 0; i < lines.size(); i++)
-            spr.drawString(lines[i], PAD, H - bandH + 3 + i * 16);
+            spr.drawString(lines[i], PAD, H - bandH + 4 + SMALL_FONT.ascent + i * lineH);
+        releaseSmoothFont();
     }
 }
 
